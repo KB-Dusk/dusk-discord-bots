@@ -1,0 +1,15 @@
+{
+  "name": "Dusk Discord Bots",
+  "image": "mcr.microsoft.com/devcontainers/python:3.11",
+  "postCreateCommand": "pip install -r requirements.txt",
+  "secrets": {
+    "TOKEN": {
+      "description": "Your Discord bot token (from the Discord Developer Portal)"
+    }
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": ["ms-python.python", "qwtel.sqlite-viewer"]
+    }
+  }
+}

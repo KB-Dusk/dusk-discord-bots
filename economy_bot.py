@@ -14,7 +14,9 @@ intents.members = True
 bot = commands.Bot(command_prefix='!', intents=intents)
 
 async def main():
+    discord.utils.setup_logging()  # shows errors and connection info in the terminal
     async with bot:
+        await bot.load_extension('cogs.errors')
         await bot.load_extension('cogs.economy')
         print('Economy cog loaded')
         await bot.start(TOKEN)

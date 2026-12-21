@@ -1,20 +1,30 @@
 import discord
 from discord.ext import commands
-from cogs.database import Database
+from cogs.database import get_database
 from datetime import datetime, timezone
+
+DAILY_REWARD = 100
+DAILY_COOLDOWN = 86400  # seconds (24 hours)
+
 
 class EconomyCog(commands.Cog):
     def __init__(self, bot):
-        # runs when the cog is loaded, gives it access to the bot and database
+        # runs when the cog is loaded, gives it access to the bot and the shared database
         self.bot = bot
-        self.db = Database()
+        self.db = get_database()
+
+    async def cog_check(self, ctx):
+        # coins, shops and leaderboards are per server, so these need a server
+        if ctx.guild is None:
+            raise commands.NoPrivateMessage()
+        return True
 
     # --- BALANCE ---
     @commands.command()
     async def balance(self, ctx, member: discord.Member = None):
         # if no member is mentioned, check the command author's balance
         member = member or ctx.author
-        balance = self.db.get_balance(member.id)
+        balance = self.db.get_balance(ctx.guild.id, member.id)
         embed = discord.Embed(
             title=f'💰 {member.name}\'s Balance',
             description=f'**{balance} coins**',
@@ -25,16 +35,14 @@ class EconomyCog(commands.Cog):
     # --- DAILY ---
     @commands.command()
     async def daily(self, ctx):
-        # gives the user 100 coins once every 24 hours
-        user_id = ctx.author.id
-        last_daily = self.db.get_last_daily(user_id)
+        # gives the user DAILY_REWARD coins once every 24 hours
+        last_daily = self.db.get_last_daily(ctx.guild.id, ctx.author.id)
 
         if last_daily:
             # calculates how much time has passed since last claim
             last_time = datetime.fromisoformat(last_daily)
             now = datetime.now(timezone.utc)
-            diff = now - last_time
-            seconds_left = 86400 - diff.total_seconds()
+            seconds_left = DAILY_COOLDOWN - (now - last_time).total_seconds()
 
             if seconds_left > 0:
                 # converts remaining seconds into hours and minutes
@@ -43,32 +51,29 @@ class EconomyCog(commands.Cog):
                 await ctx.send(f'⏰ {ctx.author.name}, you already claimed your daily! Come back in **{hours}h {minutes}m**.')
                 return
 
-        # gives coins and updates the cooldown timestamp
-        self.db.update_balance(user_id, 100)
-        self.db.set_last_daily(user_id)
+        # gives coins and updates the cooldown timestamp together
+        self.db.claim_daily(ctx.guild.id, ctx.author.id, DAILY_REWARD)
         embed = discord.Embed(
             title='✅ Daily Claimed!',
-            description=f'{ctx.author.name} received **100 coins**!',
+            description=f'{ctx.author.name} received **{DAILY_REWARD} coins**!',
             color=discord.Color.green()
         )
         await ctx.send(embed=embed)
 
     # --- PAY ---
     @commands.command()
-    async def pay(self, ctx, member: discord.Member, amount: int):
+    async def pay(self, ctx, member: discord.Member, amount: commands.Range[int, 1]):
         # transfers coins from the command author to another member
         if member == ctx.author:
             await ctx.send('❌ You cannot pay yourself.')
             return
-        if amount <= 0:
-            await ctx.send('❌ Amount must be greater than 0.')
+        if member.bot:
+            await ctx.send('❌ You cannot pay a bot.')
             return
-        sender_balance = self.db.get_balance(ctx.author.id)
-        if sender_balance < amount:
-            await ctx.send(f'❌ You don\'t have enough coins. Your balance: **{sender_balance} coins**.')
+        if not self.db.transfer(ctx.guild.id, ctx.author.id, member.id, amount):
+            balance = self.db.get_balance(ctx.guild.id, ctx.author.id)
+            await ctx.send(f'❌ You don\'t have enough coins. Your balance: **{balance} coins**.')
             return
-        self.db.update_balance(ctx.author.id, -amount)
-        self.db.update_balance(member.id, amount)
         embed = discord.Embed(
             title='💸 Transfer Successful',
             description=f'{ctx.author.name} sent **{amount} coins** to {member.name}.',
@@ -79,8 +84,8 @@ class EconomyCog(commands.Cog):
     # --- SHOP ---
     @commands.command()
     async def shop(self, ctx):
-        # displays all items available in the shop
-        items = self.db.get_shop()
+        # displays all items in this server's shop, cheapest first
+        items = self.db.get_shop(ctx.guild.id)
         if not items:
             await ctx.send('🛒 The shop is empty.')
             return
@@ -99,17 +104,17 @@ class EconomyCog(commands.Cog):
     # --- BUY ---
     @commands.command()
     async def buy(self, ctx, *, item_name: str):
-        # attempts to purchase an item from the shop
-        result = self.db.buy_item(ctx.author.id, item_name)
+        # attempts to purchase an item from the shop (capitals don't matter)
+        result, name = self.db.buy_item(ctx.guild.id, ctx.author.id, item_name)
         if result == 'item_not_found':
             await ctx.send(f'❌ Item **{item_name}** not found in the shop.')
         elif result == 'insufficient_funds':
-            balance = self.db.get_balance(ctx.author.id)
+            balance = self.db.get_balance(ctx.guild.id, ctx.author.id)
             await ctx.send(f'❌ Not enough coins. Your balance: **{balance} coins**.')
         else:
             embed = discord.Embed(
                 title='✅ Purchase Successful',
-                description=f'{ctx.author.name} bought **{item_name}**!',
+                description=f'{ctx.author.name} bought **{name}**!',
                 color=discord.Color.green()
             )
             await ctx.send(embed=embed)
@@ -119,7 +124,7 @@ class EconomyCog(commands.Cog):
     async def inventory(self, ctx, member: discord.Member = None):
         # shows all items a user owns
         member = member or ctx.author
-        items = self.db.get_inventory(member.id)
+        items = self.db.get_inventory(ctx.guild.id, member.id)
         if not items:
             await ctx.send(f'🎒 {member.name} has no items.')
             return
@@ -134,8 +139,8 @@ class EconomyCog(commands.Cog):
     # --- LEADERBOARD ---
     @commands.command()
     async def leaderboard(self, ctx):
-        # shows the top 10 richest users in the server
-        rows = self.db.get_leaderboard()
+        # shows the top 10 richest members of this server
+        rows = self.db.get_leaderboard(ctx.guild.id)
         if not rows:
             await ctx.send('📊 No users found.')
             return
@@ -144,9 +149,11 @@ class EconomyCog(commands.Cog):
             color=discord.Color.gold()
         )
         for i, (user_id, balance) in enumerate(rows):
-            user = await self.bot.fetch_user(int(user_id))
+            # members are cached (members intent), so no extra API call per row
+            member = ctx.guild.get_member(int(user_id))
+            name = member.display_name if member else 'Former member'
             embed.add_field(
-                name=f'{i+1}. {user.name}',
+                name=f'{i+1}. {name}',
                 value=f'{balance} coins',
                 inline=False
             )
@@ -155,22 +162,13 @@ class EconomyCog(commands.Cog):
     # --- ADD SHOP ITEM (admin only) ---
     @commands.command()
     @commands.has_permissions(administrator=True)
-    async def additem(self, ctx, price: int, item_name: str, *, description: str):
-        # allows admins to add items to the shop
-        self.db.add_shop_item(item_name, price, description)
+    async def additem(self, ctx, price: commands.Range[int, 1], item_name: str, *, description: str):
+        # allows admins to add items to this server's shop
+        if not self.db.add_shop_item(ctx.guild.id, item_name, price, description):
+            await ctx.send(f'❌ The shop already has an item called **{item_name}**.')
+            return
         await ctx.send(f'✅ Added **{item_name}** to the shop for **{price} coins**.')
 
-    # --- ERROR HANDLING ---
-    @commands.Cog.listener()
-    async def on_command_error(self, ctx, error):
-        if isinstance(error, commands.MissingPermissions):
-            await ctx.send('❌ You don\'t have permission to use that command.')
-        elif isinstance(error, commands.MemberNotFound):
-            await ctx.send('❌ Member not found.')
-        elif isinstance(error, commands.MissingRequiredArgument):
-            await ctx.send('❌ Missing argument. Check your command syntax.')
-        elif isinstance(error, commands.BadArgument):
-            await ctx.send('❌ Invalid argument. Make sure you\'re using the correct format.')
 
 async def setup(bot):
     await bot.add_cog(EconomyCog(bot))

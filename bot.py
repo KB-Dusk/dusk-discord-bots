@@ -23,6 +23,7 @@ async def main():
     print('Starting bot...')
     async with bot:
         print('Loading extension...')
+        await bot.load_extension('cogs.errors')
         await bot.load_extension('cogs.moderation')
         print('Extension loaded, connecting to Discord...')
         await bot.start(TOKEN)
