@@ -49,7 +49,9 @@ class ErrorHandlerCog(commands.Cog):
             log.error('Unhandled error in %s', ctx.command, exc_info=error)
             message = 'Something went wrong running that command.'
 
-        await ctx.send(f'❌ {message}')
+        # ephemeral: with slash commands only the person who ran it sees the error
+        # (ignored for ! commands, which reply in the channel as before)
+        await ctx.send(f'❌ {message}', ephemeral=True)
 
     @staticmethod
     def usage(ctx):

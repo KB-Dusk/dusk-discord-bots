@@ -5,6 +5,9 @@
   "secrets": {
     "TOKEN": {
       "description": "Your Discord bot token (from the Discord Developer Portal)"
+    },
+    "TEST_GUILD_ID": {
+      "description": "Optional: your test server's ID, so slash commands appear there straight away"
     }
   },
   "customizations": {

@@ -1,8 +1,14 @@
 from datetime import datetime
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 from cogs.database import get_database
+
+# Every command is a hybrid command: one function that works as !kick and /kick.
+# app_commands.* decorators only affect the slash version (descriptions, and
+# default_permissions hides a command from members who couldn't use it anyway).
+# Keep them directly under @commands.hybrid_command so they apply to the slash version.
 
 # how many warnings !warnings lists before summarising the rest
 WARNINGS_SHOWN = 10
@@ -36,46 +42,53 @@ class ModerationCog(commands.Cog):
         return None
 
     # --- KICK ---
-    @commands.command()
+    @commands.hybrid_command(description='Kick a member from the server')
+    @app_commands.describe(member='Who to kick', reason='Why they are being kicked')
+    @app_commands.default_permissions(kick_members=True)
     @commands.has_permissions(kick_members=True)
     @commands.bot_has_permissions(kick_members=True)
     async def kick(self, ctx, member: discord.Member, *, reason="No reason given"):
         # kicks the member from the server
         problem = self.hierarchy_problem(ctx, member)
         if problem:
-            await ctx.send(f'❌ {problem}')
+            await ctx.send(f'❌ {problem}', ephemeral=True)
             return
         await member.kick(reason=f'{reason} (by {ctx.author})')
         await ctx.send(f'✅ {member.name} has been kicked. Reason: {reason}')
 
     # --- BAN ---
-    @commands.command()
+    @commands.hybrid_command(description='Permanently ban a member')
+    @app_commands.describe(member='Who to ban', reason='Why they are being banned')
+    @app_commands.default_permissions(ban_members=True)
     @commands.has_permissions(ban_members=True)
     @commands.bot_has_permissions(ban_members=True)
     async def ban(self, ctx, member: discord.Member, *, reason="No reason given"):
         # bans the member permanently
         problem = self.hierarchy_problem(ctx, member)
         if problem:
-            await ctx.send(f'❌ {problem}')
+            await ctx.send(f'❌ {problem}', ephemeral=True)
             return
         await member.ban(reason=f'{reason} (by {ctx.author})')
         await ctx.send(f'🔨 {member.name} has been banned. Reason: {reason}')
 
     # --- WARN ---
-    @commands.command()
+    @commands.hybrid_command(description='Give a member a warning')
+    @app_commands.describe(member='Who to warn', reason='Why they are being warned')
+    @app_commands.default_permissions(kick_members=True)
     @commands.has_permissions(kick_members=True)
     async def warn(self, ctx, member: discord.Member, *, reason="No reason given"):
         # saves the warning to the database then reports the total
         # (the bot only records it, so only the moderator's rank matters)
         problem = self.hierarchy_problem(ctx, member, bot_acts=False)
         if problem:
-            await ctx.send(f'❌ {problem}')
+            await ctx.send(f'❌ {problem}', ephemeral=True)
             return
         count = self.db.add_warning(ctx.guild.id, member.id, reason, ctx.author.id)
         await ctx.send(f'⚠️ {member.name} has been warned. Reason: {reason} (Total warnings: {count})')
 
     # --- WARNINGS ---
-    @commands.command()
+    @commands.hybrid_command(description='See your warnings, or (for moderators) anyone\'s')
+    @app_commands.describe(member='Whose warnings to show (leave empty for your own)')
     async def warnings(self, ctx, member: discord.Member = None):
         # members can see their own warnings; moderators can see anyone's
         member = member or ctx.author
@@ -106,7 +119,9 @@ class ModerationCog(commands.Cog):
         await ctx.send(embed=embed)
 
     # --- CLEAR WARNINGS ---
-    @commands.command()
+    @commands.hybrid_command(description='Remove all of a member\'s warnings')
+    @app_commands.describe(member='Whose warnings to clear')
+    @app_commands.default_permissions(kick_members=True)
     @commands.has_permissions(kick_members=True)
     async def clearwarnings(self, ctx, member: discord.Member):
         # wipes all of that member's warnings in this server
@@ -114,13 +129,22 @@ class ModerationCog(commands.Cog):
         await ctx.send(f'✅ Cleared {removed} warning(s) for {member.name}.')
 
     # --- CLEAR MESSAGES ---
-    @commands.command()
+    @commands.hybrid_command(description='Delete recent messages in this channel')
+    @app_commands.describe(amount='How many messages to delete (1-100)')
+    @app_commands.default_permissions(manage_messages=True)
     @commands.has_permissions(manage_messages=True)
     @commands.bot_has_permissions(manage_messages=True, read_message_history=True)
     async def clear(self, ctx, amount: commands.Range[int, 1, 100]):
-        # deletes X messages plus the command message itself
-        deleted = await ctx.channel.purge(limit=amount + 1)
-        await ctx.send(f'🧹 Cleared {max(len(deleted) - 1, 0)} messages.', delete_after=3)
+        if ctx.interaction:
+            # /clear: no command message to remove, and deleting can take longer than
+            # the 3 seconds Discord waits for a reply, so say "thinking..." first
+            await ctx.defer(ephemeral=True)
+            deleted = await ctx.channel.purge(limit=amount)
+            await ctx.send(f'🧹 Cleared {len(deleted)} messages.', ephemeral=True)
+        else:
+            # !clear: delete X messages plus the command message itself
+            deleted = await ctx.channel.purge(limit=amount + 1)
+            await ctx.send(f'🧹 Cleared {max(len(deleted) - 1, 0)} messages.', delete_after=3)
 
 
 async def setup(bot):
